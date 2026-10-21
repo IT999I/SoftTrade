@@ -1001,6 +1001,36 @@ class _HomePageState extends State<HomePage> {
         ),
       );
 
+@override
+Widget build(BuildContext context) {
+  return Scaffold(
+    appBar: AppBar(title: Text('Мой торговый проект')),
+    body: Column(
+      children: [
+        
+        SMCControlPanel(
+          onFiltersChanged: (activeFilters, selectedTf) {
+           
+            print('Выбрано: $selectedTf, фильтры: $activeFilters');
+            
+           
+            setState(() {});
+          },
+        ),
+
+        
+        Expanded(
+          child: Container(
+            
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+
+  
   @override
   Widget build(BuildContext context) {
     final a = an;
