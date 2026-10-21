@@ -1,3 +1,6 @@
+import 'package:SoftTrade/smc_indicators/widgets/smc_control_panel.dart';
+import 'package:SoftTrade/smc_indicators/services/smc_detector_service.dart';
+import 'package:SoftTrade/smc_indicators/models/smc_element_model.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
