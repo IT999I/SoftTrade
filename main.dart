@@ -1,6 +1,7 @@
 import 'package:SoftTrade/smc_indicators/widgets/smc_control_panel.dart';
 import 'package:SoftTrade/smc_indicators/services/smc_detector_service.dart';
 import 'package:SoftTrade/smc_indicators/models/smc_element_model.dart';
+import 'package:SoftTrade/smc_indicators/widgets/smc_chart_overlay.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -98,7 +99,7 @@ class App extends StatelessWidget {
   const App({super.key});
   @override
   Widget build(BuildContext context) => MaterialApp(
-        title: 'Crypto Signals',
+        title: 'Crypto Signals & SMC',
         debugShowCheckedModeBanner: false,
         theme: ThemeData.dark(useMaterial3: true).copyWith(
           scaffoldBackgroundColor: bgC,
@@ -354,9 +355,6 @@ Stats backtest(List<Candle> cs, Ind d, double rr, bool loose) {
 }
 
 // ================= Прогноз направления =================
-// Перевес индикаторов от -6 (всё вниз) до +6 (всё вверх).
-// Вероятность считается честно: как часто цена росла через horizonBars свечей
-// после такой же картины в истории этой монеты.
 int biasAt(Ind d, List<Candle> cs, int i) {
   var s = 0;
   s += d.e9[i] > d.e21[i] ? 1 : -1;
@@ -448,18 +446,7 @@ Future<Map<String, dynamic>?> fetchTicker(String sym) async {
   return l.isEmpty ? null : Map<String, dynamic>.from(l.first);
 }
 
-Future<Map<String, Map<String, dynamic>>> fetchAllTickers() async {
-  final r = await http.get(
-      Uri.parse('https://api.bybit.com/v5/market/tickers?category=linear'));
-  final j = jsonDecode(r.body);
-  final out = <String, Map<String, dynamic>>{};
-  for (final e in (j['result']['list'] as List)) {
-    out[e['symbol']] = Map<String, dynamic>.from(e);
-  }
-  return out;
-}
-
-// ================= Экран =================
+// ================= Главная страница =================
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
   @override
@@ -481,10 +468,15 @@ class _HomePageState extends State<HomePage> {
   Analysis? cached;
   int cachedKey = 0;
 
-  double visibleF = 70;
-  double offsetF = 0;
-  double baseVisible = 70;
-  double lastFocalX = 0;
+  // Настройки SMC фильтров
+  Map<SMCType, bool> _currentFilters = {
+    SMCType.orderBlock: true,
+    SMCType.breakerBlock: true,
+    SMCType.mitigationBlock: true,
+    SMCType.wick: true,
+  };
+  TMType _currentTf = TMType.h4;
+  final StopLossMode _slMode = StopLossMode.conservative;
 
   @override
   void initState() {
@@ -498,7 +490,6 @@ class _HomePageState extends State<HomePage> {
     ch?.sink.close();
     setState(() {
       candles = [];
-      offsetF = 0;
       online = false;
       status = 'Загрузка...';
     });
@@ -575,7 +566,6 @@ class _HomePageState extends State<HomePage> {
             candles[candles.length - 1] = c;
           } else if (candles.isNotEmpty && c.t > candles.last.t) {
             candles.add(c);
-            if (offsetF > 0) offsetF += 1;
             if (candles.length > maxCandles) candles.removeAt(0);
           }
         });
@@ -614,777 +604,78 @@ class _HomePageState extends State<HomePage> {
     return cached!;
   }
 
-  // ---------- окна ----------
-  void pickCoin() {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: cardC,
-      shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-      builder: (ctx) => CoinPicker(
-        current: symbol,
-        onPick: (s) {
-          Navigator.pop(ctx);
-          if (s != symbol) {
-            symbol = s;
-            start();
-          }
-        },
-        onInfo: (s) => showCoinInfo(s),
-      ),
-    );
-  }
-
-  void showCoinInfo(String sym) {
-    final name = shortName(sym);
-    final full = coins.firstWhere((e) => e[0] == sym, orElse: () => [sym, name])[1];
-    showDialog(
-      context: context,
-      builder: (ctx) => Dialog(
-        backgroundColor: cardC,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: SingleChildScrollView(
-            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Row(children: [
-                CoinAvatar(name: name, size: 44),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(full, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-                    Text('$name / USDT, бессрочный фьючерс', style: const TextStyle(color: mutedC, fontSize: 12)),
-                  ]),
-                ),
-                IconButton(onPressed: () => Navigator.pop(ctx), icon: const Icon(Icons.close)),
-              ]),
-              const SizedBox(height: 12),
-              Text(about[name] ?? 'Описание для этой монеты пока не добавлено.',
-                  style: const TextStyle(height: 1.4, color: Colors.white70)),
-              const SizedBox(height: 14),
-              FutureBuilder<Map<String, dynamic>?>(
-                future: fetchTicker(sym),
-                builder: (c, snap) {
-                  if (snap.connectionState != ConnectionState.done) {
-                    return const Center(child: Padding(padding: EdgeInsets.all(16), child: CircularProgressIndicator()));
-                  }
-                  final t = snap.data;
-                  if (t == null) {
-                    return const Text('Не удалось загрузить данные с Bybit.', style: TextStyle(color: mutedC));
-                  }
-                  double n(String k) => double.tryParse('${t[k]}') ?? 0;
-                  final chg = n('price24hPcnt') * 100;
-                  final fr = n('fundingRate') * 100;
-                  Widget row(String a, String b, {Color? col}) => Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 5),
-                        child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                          Text(a, style: const TextStyle(color: mutedC)),
-                          Text(b, style: TextStyle(fontWeight: FontWeight.w600, color: col)),
-                        ]),
-                      );
-                  return Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(color: cardC2, borderRadius: BorderRadius.circular(16)),
-                    child: Column(children: [
-                      row('Цена сейчас', fmtPrice(n('lastPrice'))),
-                      row('Изменение за 24 ч', '${chg >= 0 ? '+' : ''}${chg.toStringAsFixed(2)}%',
-                          col: chg >= 0 ? upC : downC),
-                      row('Максимум за 24 ч', fmtPrice(n('highPrice24h'))),
-                      row('Минимум за 24 ч', fmtPrice(n('lowPrice24h'))),
-                      row('Объём торгов за 24 ч', fmtBig(n('turnover24h'))),
-                      row('Открытые позиции', fmtBig(n('openInterestValue'))),
-                      row('Ставка финансирования', '${fr.toStringAsFixed(4)}%'),
-                    ]),
-                  );
-                },
-              ),
-              const SizedBox(height: 10),
-              const Text(
-                  'Ставка финансирования: плата между покупателями и продавцами каждые 8 часов. Если она положительная, покупатели платят продавцам. Открытые позиции показывают, сколько денег сейчас «в игре».',
-                  style: TextStyle(color: mutedC, fontSize: 11, height: 1.4)),
-              const SizedBox(height: 6),
-              const Text('Общая справка, не рекомендация к покупке.',
-                  style: TextStyle(color: mutedC, fontSize: 11)),
-            ]),
-          ),
-        ),
-      ),
-    );
-  }
-
-  void showSettings() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: cardC,
-      shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-      builder: (ctx) => StatefulBuilder(builder: (ctx, setSheet) {
-        Widget chip(String t, bool sel, VoidCallback f) => ChoiceChip(
-              label: Text(t),
-              selected: sel,
-              selectedColor: goldC.withOpacity(0.25),
-              onSelected: (_) {
-                f();
-                setSheet(() {});
-                setState(() {});
-              },
-            );
-        return Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('Настройки сигнала', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 14),
-            const Text('Насколько далеко ставить цель по прибыли', style: TextStyle(color: mutedC)),
-            const SizedBox(height: 6),
-            Wrap(spacing: 8, children: [
-              chip('Близко (чаще, но меньше)', rr == 1.0, () => rr = 1.0),
-              chip('Средне', rr == 1.5, () => rr = 1.5),
-              chip('Далеко (реже, но больше)', rr == 2.0, () => rr = 2.0),
-            ]),
-            const SizedBox(height: 14),
-            const Text('Как часто показывать сигналы на вход', style: TextStyle(color: mutedC)),
-            const SizedBox(height: 6),
-            Wrap(spacing: 8, children: [
-              chip('Строго (реже, надёжнее)', !loose, () => loose = false),
-              chip('Чаще', loose, () => loose = true),
-            ]),
-            const SizedBox(height: 10),
-          ]),
-        );
-      }),
-    );
-  }
-
-  void showHelp() {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: cardC,
-        title: const Text('Что значат слова'),
-        content: const SingleChildScrollView(
-          child: Text(
-              'Вверх / LONG (покупка) — вы зарабатываете, если цена растёт.\n\n'
-              'Вниз / SHORT (продажа) — вы зарабатываете, если цена падает.\n\n'
-              'Стоп — цена, на которой вы выходите, если ошиблись. Он ограничивает убыток.\n\n'
-              'Цель — цена, на которой вы забираете прибыль.\n\n'
-              'Тренд — общее направление цены за последнее время.\n\n'
-              'Таймфрейм (1м, 5м, 15м, 1ч) — сколько времени «живёт» одна свеча.\n\n'
-              'Жёлтая линия — средняя цена за последние 21 свечу, голубая — за 50. Если цена выше линий, чаще идёт рост.\n\n'
-              'График: проведите пальцем — листаете историю, двумя пальцами — масштаб, двойной тап — вернуться к текущей цене.',
-              style: TextStyle(height: 1.35)),
-        ),
-        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Понятно'))],
-      ),
-    );
-  }
-
-  // ---------- карточки ----------
-  Widget cardBox(Widget child, {Color? color}) => Container(
-        margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(color: color ?? cardC, borderRadius: BorderRadius.circular(20)),
-        child: child,
-      );
-
-  Widget small(String t, {Color? c, double s = 12.5}) =>
-      Text(t, style: TextStyle(fontSize: s, color: c ?? mutedC, height: 1.35));
-
-  Widget forecastCard(Analysis a) {
-    final f = a.fc;
-    final hz = hzText(tf);
-    final dir = f.dir;
-    final col = dir == 1 ? upC : dir == -1 ? downC : mutedC;
-    final word = dir == 1 ? 'ВВЕРХ' : dir == -1 ? 'ВНИЗ' : 'НЕЯСНО';
-    final probShown = dir == -1 ? 100 - f.probUp : f.probUp;
-    final upP = f.probUp.clamp(1.0, 99.0);
-    final base = f.baseUp;
-    final edge = (f.probUp - base).abs();
-    String reliab;
-    if (f.n < 30) {
-      reliab = 'Похожих случаев в истории мало — оценка ненадёжна.';
-    } else if (dir == 0) {
-      reliab = 'Индикаторы показывают разные стороны — явного перевеса нет.';
-    } else if (edge < 3) {
-      reliab = 'Перевес слабый: это почти как подбрасывание монетки. Не стоит полагаться на прогноз.';
-    } else if (edge < 7) {
-      reliab = 'Небольшой перевес в эту сторону. Прогноз можно учитывать, но он не точный.';
-    } else {
-      reliab = 'Заметный перевес в эту сторону, но гарантий нет.';
-    }
-    return cardBox(
-      Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          Container(
-            width: 52,
-            height: 52,
-            decoration: BoxDecoration(color: col.withOpacity(0.15), shape: BoxShape.circle),
-            child: Icon(dir == 1 ? Icons.trending_up : dir == -1 ? Icons.trending_down : Icons.trending_flat,
-                color: col, size: 30),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              small('Прогноз на ближайшие $hz'),
-              Text(word, style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800, color: col)),
-            ]),
-          ),
-          if (f.n > 0 && dir != 0)
-            Text('${probShown.toStringAsFixed(0)}%',
-                style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800, color: col)),
-        ]),
-        const SizedBox(height: 12),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(6),
-          child: SizedBox(
-            height: 10,
-            child: Row(children: [
-              Expanded(flex: upP.round(), child: Container(color: upC)),
-              Expanded(flex: (100 - upP).round(), child: Container(color: downC)),
-            ]),
-          ),
-        ),
-        const SizedBox(height: 6),
-        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-          Text('Вверх ${f.probUp.toStringAsFixed(0)}%', style: const TextStyle(color: upC, fontSize: 12, fontWeight: FontWeight.w600)),
-          Text('Вниз ${(100 - f.probUp).toStringAsFixed(0)}%', style: const TextStyle(color: downC, fontSize: 12, fontWeight: FontWeight.w600)),
-        ]),
-        const SizedBox(height: 8),
-        small(f.n == 0
-            ? 'Недостаточно данных.'
-            : 'Как считается: в истории этой монеты было ${f.n} похожих моментов. После них цена через $hz оказывалась выше в ${f.probUp.toStringAsFixed(0)}% случаев (в среднем по всем моментам — в ${base.toStringAsFixed(0)}%).'),
-        const SizedBox(height: 4),
-        small(reliab, c: Colors.white70),
-      ]),
-    );
-  }
-
-  Widget levelTile(String title, String value, String sub, Color col) => Expanded(
-        child: Container(
-          margin: const EdgeInsets.symmetric(horizontal: 3),
-          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
-          decoration: BoxDecoration(color: cardC2, borderRadius: BorderRadius.circular(14)),
-          child: Column(children: [
-            Text(title, style: TextStyle(fontSize: 11, color: col, fontWeight: FontWeight.w700)),
-            const SizedBox(height: 3),
-            FittedBox(child: Text(value, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700))),
-            const SizedBox(height: 2),
-            Text(sub, style: const TextStyle(fontSize: 10, color: mutedC)),
-          ]),
-        ),
-      );
-
-  Widget signalCard(Analysis a, double price) {
-    final planDir = a.dir != 0 ? a.dir : a.fc.dir;
-    final hasSignal = a.dir != 0;
-    final pillCol = a.dir == 1 ? upC : a.dir == -1 ? downC : mutedC;
-    final pill = a.dir == 1 ? 'LONG — покупка' : a.dir == -1 ? 'SHORT — продажа' : 'Пока нет';
-    String sub;
-    if (hasSignal) {
-      sub = a.dir == 1
-          ? 'Сработали все условия на покупку: тренд вверх, был откат и цена развернулась вверх.'
-          : 'Сработали все условия на продажу: тренд вниз, был отскок и цена развернулась вниз.';
-    } else if (a.trend == 1) {
-      sub = 'Рынок растёт, но удобного момента для входа нет. Ждём небольшой откат вниз и разворот вверх.';
-    } else if (a.trend == -1) {
-      sub = 'Рынок падает, но удобного момента для входа нет. Ждём небольшой отскок вверх и разворот вниз.';
-    } else {
-      sub = 'Рынок топчется на месте, входить рискованно. Лучше подождать.';
-    }
-    final risk = a.risk;
-    final sl = price - planDir * risk;
-    final tp = price + planDir * risk * rr;
-    final slPct = price == 0 ? 0.0 : risk / price * 100;
-    return cardBox(
-      Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          const Expanded(child: Text('Сигнал на вход', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700))),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            decoration: BoxDecoration(color: pillCol.withOpacity(0.18), borderRadius: BorderRadius.circular(20)),
-            child: Text(pill, style: TextStyle(color: pillCol, fontWeight: FontWeight.w700, fontSize: 13)),
-          ),
-        ]),
-        const SizedBox(height: 6),
-        small(sub),
-        if (planDir != 0 && risk > 0) ...[
-          const SizedBox(height: 12),
-          Row(children: [
-            levelTile('ВХОД', fmtPrice(price), 'цена сейчас', Colors.white70),
-            levelTile('СТОП', fmtPrice(sl), '−${slPct.toStringAsFixed(2)}%', downC),
-            levelTile('ЦЕЛЬ', fmtPrice(tp), '+${(slPct * rr).toStringAsFixed(2)}%', upC),
-          ]),
-          const SizedBox(height: 8),
-          small(hasSignal
-              ? 'Стоп — где выходим с небольшим убытком, если ошиблись. Цель — где забираем прибыль.'
-              : 'Сигнала на вход нет, это только ориентиры уровней по прогнозу. Не рискуйте больше 1-2% депозита.'),
-        ],
-      ]),
-    );
-  }
-
-  Widget marketCard(Analysis a) {
-    final trendText = a.trend == 1
-        ? '📈 Тренд вверх: цена в целом растёт'
-        : a.trend == -1
-            ? '📉 Тренд вниз: цена в целом падает'
-            : '➡️ Боковик: нет явного направления';
-    final strength = a.adx < 20
-        ? 'Движение слабое'
-        : a.adx < 30
-            ? 'Движение умеренное'
-            : 'Движение сильное';
-    final rsiT = a.rsi > 70
-        ? 'Рынок «перегрет»: много покупали, возможен откат вниз'
-        : a.rsi < 30
-            ? 'Рынок «перепродан»: много продавали, возможен отскок вверх'
-            : 'Перегрева нет, настроение нормальное';
-    return cardBox(
-      Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const Text('Что сейчас на рынке', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-        const SizedBox(height: 8),
-        small(trendText, c: Colors.white70, s: 13.5),
-        const SizedBox(height: 4),
-        small('$strength. $rsiT.'),
-      ]),
-    );
-  }
-
-  Widget historyCard(Analysis a) {
-    final st = a.stats;
-    final spanDays = candles.length < 2 ? 0.0 : (candles.last.t - candles.first.t) / 86400000.0;
-    final span = spanDays >= 2 ? '${spanDays.toStringAsFixed(0)} дн.' : '${(spanDays * 24).toStringAsFixed(0)} ч.';
-    final good = st.trades >= 10 && st.pf >= 1.1;
-    return cardBox(
-      Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const Text('Как работали сигналы на вход', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-        const SizedBox(height: 8),
-        if (st.trades < 10)
-          small('За последние $span таких сигналов было всего ${st.trades} — мало для оценки. Попробуйте режим «Чаще» (⚙️) или другой таймфрейм.',
-              c: goldC)
-        else ...[
-          small('За последние $span было ${st.trades} сигналов: цели достигли ${st.tp}, по стопу закрылись ${st.sl}, ещё ${st.timeout} закрылись по времени.',
-              c: Colors.white70),
-          const SizedBox(height: 6),
-          Text(
-              good
-                  ? '✅ С учётом комиссий в плюсе (${st.totalR.toStringAsFixed(1)}R)'
-                  : '⚠️ С учётом комиссий в минусе (${st.totalR.toStringAsFixed(1)}R). Входить рискованно.',
-              style: TextStyle(fontWeight: FontWeight.w700, color: good ? upC : goldC)),
-        ],
-        const SizedBox(height: 6),
-        small('Это статистика прошлого, а не обещание на будущее. 1R = размер риска в одной сделке.', s: 11),
-      ]),
-    );
-  }
-
-  Widget chip(String t, bool sel, VoidCallback f) => GestureDetector(
-        onTap: f,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-          decoration: BoxDecoration(
-            color: sel ? goldC : cardC,
-            borderRadius: BorderRadius.circular(20),
-          ),
-          child: Text(t, style: TextStyle(color: sel ? Colors.black : Colors.white70, fontWeight: FontWeight.w700, fontSize: 13)),
-        ),
-      );
-
-  Widget roundBtn(IconData i, VoidCallback f) => GestureDetector(
-        onTap: f,
-        child: Container(
-          width: 34,
-          height: 34,
-          margin: const EdgeInsets.only(left: 6),
-          decoration: BoxDecoration(color: cardC, shape: BoxShape.circle),
-          child: Icon(i, size: 18, color: Colors.white70),
-        ),
-      );
-
-@override
-Widget build(BuildContext context) {
-  return Scaffold(
-    appBar: AppBar(title: Text('Мой торговый проект')),
-    body: Column(
-      children: [
-        
-        SMCControlPanel(
-          onFiltersChanged: (activeFilters, selectedTf) {
-           
-            print('Выбрано: $selectedTf, фильтры: $activeFilters');
-            
-           
-            setState(() {});
-          },
-        ),
-
-        
-        Expanded(
-          child: Container(
-            
-          ),
-        ),
-      ],
-    ),
-  );
-}
-
-
-  
   @override
   Widget build(BuildContext context) {
-    final a = an;
-    final price = candles.isEmpty ? 0.0 : candles.last.c;
-    final name = shortName(symbol);
-    final planDir = a.dir != 0 ? a.dir : a.fc.dir;
-    final showLvl = a.dir != 0;
-    final sl = price - planDir * a.risk;
-    final tp = price + planDir * a.risk * rr;
-    final dayChg = candles.length > 1 ? (price / candles.first.c - 1) * 100 : 0.0;
+    // Преобразуем свечи для детектора SMC
+    List<Map<String, dynamic>> rawCandles = candles.map((c) => {
+      'open': c.o,
+      'high': c.h,
+      'low': c.l,
+      'close': c.c,
+      'volume': c.v,
+    }).toList();
+
+    // Детектируем SMC элементы (Ордер блоки, брейкеры, митигейшн, тени)
+    List<SMCElement> allElements = [
+      ...SMCDetectorService.detectOrderBlocks(rawCandles, _currentTf, _slMode),
+      ...SMCDetectorService.detectBreakerBlocks(rawCandles, _currentTf, _slMode),
+      ...SMCDetectorService.detectMitigationBlocks(rawCandles, _currentTf, _slMode),
+      ...SMCDetectorService.detectWicks(rawCandles, _currentTf, _slMode),
+    ];
+
+    double minP = candles.isEmpty ? 90.0 : candles.map((e) => e.l).reduce(math.min);
+    double maxP = candles.isEmpty ? 130.0 : candles.map((e) => e.h).reduce(math.max);
+
     return Scaffold(
-      body: SafeArea(
-        child: Column(children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 8, 0),
-            child: Row(children: [
-              GestureDetector(
-                onTap: pickCoin,
-                child: Container(
-                  padding: const EdgeInsets.fromLTRB(6, 6, 12, 6),
-                  decoration: BoxDecoration(color: cardC, borderRadius: BorderRadius.circular(24)),
-                  child: Row(children: [
-                    CoinAvatar(name: name, size: 30),
-                    const SizedBox(width: 8),
-                    Text('$name/USDT', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
-                    const Icon(Icons.keyboard_arrow_down, size: 20),
-                  ]),
-                ),
-              ),
-              const Spacer(),
-              Container(width: 8, height: 8, decoration: BoxDecoration(color: online ? upC : goldC, shape: BoxShape.circle)),
-              const SizedBox(width: 5),
-              Text(status, style: const TextStyle(fontSize: 11, color: mutedC)),
-              IconButton(onPressed: () => showCoinInfo(symbol), icon: const Icon(Icons.info_outline, size: 22)),
-              IconButton(onPressed: showSettings, icon: const Icon(Icons.tune, size: 22)),
-              IconButton(onPressed: showHelp, icon: const Icon(Icons.help_outline, size: 22)),
-            ]),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 6, 16, 4),
-            child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-              Text(price == 0 ? '—' : fmtPrice(price),
-                  style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w800)),
-              const SizedBox(width: 10),
-              if (price != 0)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 5),
-                  child: Text('${dayChg >= 0 ? '+' : ''}${dayChg.toStringAsFixed(2)}% за период на графике',
-                      style: TextStyle(fontSize: 11, color: dayChg >= 0 ? upC : downC)),
-                ),
-              const Spacer(),
-              Text(appVersion, style: const TextStyle(fontSize: 10, color: mutedC)),
-            ]),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
-            child: Row(children: [
-              for (final e in tfs.entries) ...[
-                chip(e.key, tf == e.value, () {
-                  if (tf == e.value) return;
-                  tf = e.value;
-                  start();
-                }),
-                const SizedBox(width: 6),
-              ],
-              const Spacer(),
-              roundBtn(Icons.remove, () => setState(() => visibleF = math.min(300.0, visibleF * 1.25))),
-              roundBtn(Icons.add, () => setState(() => visibleF = math.max(20.0, visibleF * 0.8))),
-              roundBtn(Icons.last_page, () => setState(() => offsetF = 0)),
-            ]),
-          ),
-          Expanded(
-            flex: 5,
-            child: candles.isEmpty
-                ? const Center(child: CircularProgressIndicator(color: goldC))
-                : LayoutBuilder(builder: (ctx, box) {
-                    return GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onScaleStart: (d) {
-                        baseVisible = visibleF;
-                        lastFocalX = d.focalPoint.dx;
-                      },
-                      onScaleUpdate: (d) {
-                        setState(() {
-                          if (d.scale != 1.0) {
-                            visibleF = (baseVisible / d.scale).clamp(20.0, 300.0);
-                          }
-                          final w = box.maxWidth / visibleF;
-                          offsetF += (d.focalPoint.dx - lastFocalX) / w;
-                          lastFocalX = d.focalPoint.dx;
-                          final maxOff = math.max(0.0, candles.length - visibleF);
-                          offsetF = offsetF.clamp(0.0, maxOff);
-                        });
-                      },
-                      onDoubleTap: () => setState(() {
-                        offsetF = 0;
-                        visibleF = 70;
-                      }),
-                      child: CustomPaint(
-                        painter: ChartPainter(candles, visibleF.round(), offsetF.round(),
-                            showLvl ? a.dir : 0, price, sl, tp),
-                        size: Size.infinite,
-                      ),
-                    );
-                  }),
-          ),
-          Expanded(
-            flex: 6,
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(10, 6, 10, 10),
-              children: [
-                forecastCard(a),
-                signalCard(a, price),
-                marketCard(a),
-                historyCard(a),
-                const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                  child: Text(
-                      'Не финансовый совет. Никто не знает будущего точно. Фьючерсы с плечом могут привести к потере всего депозита.',
-                      style: TextStyle(fontSize: 10, color: Color(0xFF5C6577))),
-                ),
-              ],
-            ),
-          ),
-        ]),
+      appBar: AppBar(
+        title: Text('SoftTrade - Анализ ($symbol)'),
       ),
-    );
-  }
-}
-
-// ================= Выбор монеты =================
-class CoinAvatar extends StatelessWidget {
-  final String name;
-  final double size;
-  const CoinAvatar({super.key, required this.name, required this.size});
-  @override
-  Widget build(BuildContext context) {
-    final hue = (name.codeUnits.fold<int>(0, (a, b) => a * 31 + b) % 360).toDouble();
-    return Container(
-      width: size,
-      height: size,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        color: HSLColor.fromAHSL(1, hue, 0.55, 0.42).toColor(),
-      ),
-      child: Text(name.substring(0, math.min(2, name.length)),
-          style: TextStyle(fontSize: size * 0.36, fontWeight: FontWeight.w800, color: Colors.white)),
-    );
-  }
-}
-
-class CoinPicker extends StatefulWidget {
-  final String current;
-  final void Function(String) onPick;
-  final void Function(String) onInfo;
-  const CoinPicker({super.key, required this.current, required this.onPick, required this.onInfo});
-  @override
-  State<CoinPicker> createState() => _CoinPickerState();
-}
-
-class _CoinPickerState extends State<CoinPicker> {
-  String q = '';
-  late Future<Map<String, Map<String, dynamic>>> fut;
-
-  @override
-  void initState() {
-    super.initState();
-    fut = fetchAllTickers();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final list = coins
-        .where((e) => (e[1] + e[0]).toLowerCase().contains(q.toLowerCase()))
-        .toList();
-    return SizedBox(
-      height: MediaQuery.of(context).size.height * 0.85,
-      child: Padding(
-        padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
-        child: Column(children: [
-          const SizedBox(height: 10),
-          Container(width: 40, height: 4, decoration: BoxDecoration(color: mutedC, borderRadius: BorderRadius.circular(2))),
-          Padding(
-            padding: const EdgeInsets.all(14),
-            child: TextField(
-              onChanged: (v) => setState(() => q = v),
-              decoration: InputDecoration(
-                hintText: 'Поиск монеты',
-                prefixIcon: const Icon(Icons.search),
-                filled: true,
-                fillColor: cardC2,
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
-              ),
-            ),
+      body: Column(
+        children: [
+          // 1. Панель управления ордер-блоками и таймфреймами (согласно ТЗ)
+          SMCControlPanel(
+            onFiltersChanged: (filters, selectedTf) {
+              setState(() {
+                _currentFilters = filters;
+                _currentTf = selectedTf;
+              });
+            },
           ),
+          
+          // 2. Основная область с графиком и наложением зон SMC
           Expanded(
-            child: FutureBuilder<Map<String, Map<String, dynamic>>>(
-              future: fut,
-              builder: (c, snap) {
-                final data = snap.data ?? {};
-                return ListView.builder(
-                  itemCount: list.length,
-                  itemBuilder: (c, i) {
-                    final sym = list[i][0];
-                    final nm = shortName(sym);
-                    final t = data[sym];
-                    final price = double.tryParse('${t?['lastPrice']}');
-                    final chg = (double.tryParse('${t?['price24hPcnt']}') ?? 0) * 100;
-                    return ListTile(
-                      selected: sym == widget.current,
-                      leading: CoinAvatar(name: nm, size: 38),
-                      title: Text(nm, style: const TextStyle(fontWeight: FontWeight.w700)),
-                      subtitle: Text(list[i][1], style: const TextStyle(color: mutedC, fontSize: 12)),
-                      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                        if (price != null)
-                          Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.end, children: [
-                            Text(fmtPrice(price), style: const TextStyle(fontWeight: FontWeight.w600)),
-                            Text('${chg >= 0 ? '+' : ''}${chg.toStringAsFixed(2)}%',
-                                style: TextStyle(fontSize: 12, color: chg >= 0 ? upC : downC)),
-                          ]),
-                        IconButton(
-                          icon: const Icon(Icons.info_outline, size: 20, color: mutedC),
-                          onPressed: () => widget.onInfo(sym),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                return Stack(
+                  children: [
+                    // Заглушка под график (или твой виджет отрисовки свечей)
+                    Container(
+                      color: Colors.black,
+                      child: Center(
+                        child: Text(
+                          'Загружено свечей: ${candles.length}\nСтатус: $status',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: mutedC),
                         ),
-                      ]),
-                      onTap: () => widget.onPick(sym),
-                    );
-                  },
+                      ),
+                    ),
+
+                    // Оверлей для красивой отрисовки зон ордер-блоков без наложения друг на друга
+                    SMCChartOverlay(
+                      elements: allElements,
+                      activeFilters: _currentFilters,
+                      chartWidth: constraints.maxWidth,
+                      chartHeight: constraints.maxHeight,
+                      minPrice: minP == maxP ? minP - 1 : minP,
+                      maxPrice: minP == maxP ? maxP + 1 : maxP,
+                    ),
+                  ],
                 );
               },
             ),
           ),
-        ]),
+        ],
       ),
     );
   }
-}
-
-// ================= График =================
-class ChartPainter extends CustomPainter {
-  final List<Candle> all;
-  final int visible, offset, dir;
-  final double last, sl, tp;
-  ChartPainter(this.all, this.visible, this.offset, this.dir, this.last, this.sl, this.tp);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final end = math.max(1, all.length - offset);
-    final start = math.max(0, end - visible);
-    final cs = all.sublist(start, end);
-    if (cs.isEmpty) return;
-    double hi = cs.map((e) => e.h).reduce(math.max);
-    double lo = cs.map((e) => e.l).reduce(math.min);
-    final showLevels = dir != 0 && offset == 0;
-    if (showLevels) {
-      for (final v in [sl, tp]) {
-        hi = math.max(hi, v);
-        lo = math.min(lo, v);
-      }
-    }
-    final pad = (hi - lo) * 0.06 + 1e-9;
-    hi += pad;
-    lo -= pad;
-    const rightPad = 58.0;
-    final cw = size.width - rightPad;
-    double y(double p) => size.height * (1 - (p - lo) / (hi - lo));
-    final w = cw / math.max(visible, cs.length);
-
-    void tag(String t, double yy, Color bg, Color fg) {
-      final tpn = TextPainter(
-          text: TextSpan(text: t, style: TextStyle(fontSize: 10, color: fg, fontWeight: FontWeight.w700)),
-          textDirection: TextDirection.ltr)
-        ..layout();
-      final r = RRect.fromRectAndRadius(
-          Rect.fromLTWH(size.width - tpn.width - 8, yy - tpn.height / 2 - 2, tpn.width + 6, tpn.height + 4),
-          const Radius.circular(4));
-      canvas.drawRRect(r, Paint()..color = bg);
-      tpn.paint(canvas, Offset(size.width - tpn.width - 5, yy - tpn.height / 2));
-    }
-
-    for (var g = 0; g <= 4; g++) {
-      final p = lo + (hi - lo) * g / 4;
-      canvas.drawLine(Offset(0, y(p)), Offset(cw, y(p)), Paint()..color = Colors.white10);
-      final tpn = TextPainter(
-          text: TextSpan(text: fmtPrice(p), style: const TextStyle(fontSize: 10, color: mutedC)),
-          textDirection: TextDirection.ltr)
-        ..layout();
-      tpn.paint(canvas, Offset(size.width - tpn.width - 4, y(p) - tpn.height / 2));
-    }
-
-    final closes = all.map((e) => e.c).toList();
-    final e21 = ema(closes, 21);
-    final e50 = ema(closes, 50);
-
-    for (var i = 0; i < cs.length; i++) {
-      final c = cs[i];
-      final x = i * w + w / 2;
-      final up = c.c >= c.o;
-      final p = Paint()
-        ..color = up ? upC : downC
-        ..strokeWidth = 1;
-      canvas.drawLine(Offset(x, y(c.h)), Offset(x, y(c.l)), p);
-      final top = y(up ? c.c : c.o);
-      final bot = y(up ? c.o : c.c);
-      canvas.drawRect(
-          Rect.fromLTRB(x - w * 0.36, top, x + w * 0.36, bot < top + 1 ? top + 1 : bot),
-          p..style = PaintingStyle.fill);
-    }
-
-    void line(List<double> v, Color col) {
-      final path = Path();
-      for (var i = 0; i < cs.length; i++) {
-        final pt = Offset(i * w + w / 2, y(v[start + i]));
-        i == 0 ? path.moveTo(pt.dx, pt.dy) : path.lineTo(pt.dx, pt.dy);
-      }
-      canvas.drawPath(
-          path,
-          Paint()
-            ..color = col
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.4);
-    }
-
-    line(e21, goldC);
-    line(e50, const Color(0xFF4DA3FF));
-
-    void hline(double v, Color col, String t) {
-      final p = Paint()
-        ..color = col
-        ..strokeWidth = 1;
-      for (double x = 0; x < cw; x += 10) {
-        canvas.drawLine(Offset(x, y(v)), Offset(x + 5, y(v)), p);
-      }
-      tag(t, y(v), col, Colors.white);
-    }
-
-    if (showLevels) {
-      hline(sl, downC, 'Стоп');
-      hline(tp, upC, 'Цель');
-    }
-    // текущая цена
-    if (offset == 0 && last > lo && last < hi) {
-      final col = cs.last.c >= cs.last.o ? upC : downC;
-      final p = Paint()
-        ..color = col.withOpacity(0.7)
-        ..strokeWidth = 1;
-      for (double x = 0; x < cw; x += 4) {
-        canvas.drawLine(Offset(x, y(last)), Offset(x + 2, y(last)), p);
-      }
-      tag(fmtPrice(last), y(last), col, Colors.white);
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant ChartPainter old) => true;
 }
