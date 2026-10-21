@@ -17,7 +17,7 @@ jobs:
           channel: stable
       - run: flutter create --platforms=android --org com.example --project-name crypto_signals .
       - run: flutter pub add http web_socket_channel
-      - run: cp app/main.dart lib/main.dart
+      - run: cp main.dart lib/main.dart
       - run: sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' android/app/src/main/AndroidManifest.xml
       - run: flutter build apk --release
       - uses: actions/upload-artifact@v4
