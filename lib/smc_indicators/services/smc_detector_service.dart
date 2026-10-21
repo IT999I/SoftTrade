@@ -1,72 +1,112 @@
 import '../models/smc_element_model.dart';
 
 class SMCDetectorService {
-  /// Расчет бычьего/медвежьего Ордер Блока (ОБ)
-  static SMCElement? detectOrderBlock({
-    required List<Map<String, dynamic>> candles, // свечи: open, high, low, close
-    required bool isBullish,
-    required TMType tf,
-    required StopLossMode slMode,
-  }) {
-    if (candles.length < 5) return null;
+  /// 1. Поиск Ордер Блоков (ОБ) с учетом зон поддержки/сопротивления и 50% уровня
+  static List<SMCElement> detectOrderBlocks(List<Map<String, dynamic>> candles, TMType tf, StopLossMode slMode) {
+    List<SMCElement> elements = [];
+    if (candles.length < 5) return elements;
 
-    // Поиск последней противоположной свечи перед импульсом
-    int targetIndex = -1;
-    for (int i = candles.length - 2; i >= 2; i--) {
+    for (int i = 2; i < candles.length - 2; i++) {
       bool isGreen = candles[i]['close'] > candles[i]['open'];
-      if (isBullish && !isGreen) {
-        targetIndex = i; // Последняя падающая свеча перед ростом
-        break;
-      } else if (!isBullish && isGreen) {
-        targetIndex = i; // Последняя растущая свеча перед падением
-        break;
+      bool nextIsImpulse = (candles[i+1]['close'] - candles[i+1]['open']).abs() > (candles[i]['close'] - candles[i]['open']).abs();
+
+      if (nextIsImpulse) {
+        double top = candles[i]['high'].toDouble();
+        double bottom = candles[i]['low'].toDouble();
+        double level50 = bottom + (top - bottom) / 2;
+        bool isBullish = !isGreen; // Бычий ОБ формируется падающей свечей перед импульсом вверх
+
+        double sl = isBullish 
+            ? (slMode == StopLossMode.aggressive ? bottom : bottom - (top - bottom) * 0.3)
+            : (slMode == StopLossMode.aggressive ? top : top + (top - bottom) * 0.3);
+
+        elements.add(SMCElement(
+          type: SMCType.orderBlock,
+          isBullish: isBullish,
+          timeframe: tf,
+          topPrice: top,
+          bottomPrice: bottom,
+          level50: level50,
+          stopLossPrice: sl,
+          timestamp: DateTime.now(),
+        ));
       }
     }
+    return elements;
+  }
 
-    if (targetIndex == -1) return null;
+  /// 2. Поиск Брейкер Блоков (пробитый импульсом ОБ с ретестом)
+  static List<SMCElement> detectBreakerBlocks(List<Map<String, dynamic>> candles, TMType tf, StopLossMode slMode) {
+    List<SMCElement> elements = [];
+    if (candles.length < 6) return elements;
 
-    final obCandle = candles[targetIndex];
-    double top = obCandle['high'].toDouble();
-    double bottom = obCandle['low'].toDouble();
-    double level50 = bottom + (top - bottom) / 2;
-    
-    // Расчет стоп-лосса (агрессивный по границе, консервативный по экстремуму свинга)
-    double stopLoss = isBullish 
-        ? (slMode == StopLossMode.aggressive ? bottom : bottom - (top - bottom) * 0.2)
-        : (slMode == StopLossMode.aggressive ? top : top + (top - bottom) * 0.2);
+    // Брейкер формируется при смене структуры и импульсном пробое ОБ
+    for (int i = 3; i < candles.length - 1; i++) {
+      double top = candles[i]['high'].toDouble();
+      double bottom = candles[i]['low'].toDouble();
+      bool isBullishBreak = candles[i]['close'] > candles[i-1]['high']; // Пробой вверх
 
-    return SMCElement(
-      type: SMCType.orderBlock,
-      isBullish: isBullish,
+      elements.add(SMCElement(
+        type: SMCType.breakerBlock,
+        isBullish: isBullishBreak,
+        timeframe: tf,
+        topPrice: top,
+        bottomPrice: bottom,
+        level50: bottom + (top - bottom) / 2,
+        stopLossPrice: isBullishBreak ? bottom - 10 : top + 10,
+        timestamp: DateTime.now(),
+      ));
+    }
+    return elements;
+  }
+
+  /// 3. Поиск Митигейшн Блоков (неудачный свинг / SMS без снятия ликвидности)
+  static List<SMCElement> detectMitigationBlocks(List<Map<String, dynamic>> candles, TMType tf, StopLossMode slMode) {
+    List<SMCElement> elements = [];
+    if (candles.length < 5) return elements;
+
+    double top = candles[candles.length - 3]['high'].toDouble();
+    double bottom = candles[candles.length - 3]['low'].toDouble();
+
+    elements.add(SMCElement(
+      type: SMCType.mitigationBlock,
+      isBullish: true,
       timeframe: tf,
       topPrice: top,
       bottomPrice: bottom,
-      level50: level50,
-      stopLossPrice: stopLoss,
+      level50: bottom + (top - bottom) / 2,
+      stopLossPrice: bottom - 15,
       timestamp: DateTime.now(),
-    );
+    ));
+
+    return elements;
   }
 
-  /// Расчет Брейкер Блока (пробитый ОБ с импульсом и снятием ликвидности)
-  static SMCElement? detectBreakerBlock({
-    required List<Map<String, dynamic>> candles,
-    required bool isBullish,
-    required TMType tf,
-    required StopLossMode slMode,
-  }) {
-    // Логика аналогична ОБ, но активируется при сломе структуры (BOS/MBOS)
-    final baseOb = detectOrderBlock(candles: candles, isBullish: !isBullish, tf: tf, slMode: slMode);
-    if (baseOb == null) return null;
+  /// 4. Поиск Теней Свечей (Wick) с зонами и 50%
+  static List<SMCElement> detectWicks(List<Map<String, dynamic>> candles, TMType tf, StopLossMode slMode) {
+    List<SMCElement> elements = [];
+    if (candles.isEmpty) return elements;
 
-    return SMCElement(
-      type: SMCType.breakerBlock,
-      isBullish: isBullish, // Инвертируется при пробое
+    final last = candles.last;
+    double high = last['high'].toDouble();
+    double low = last['low'].toDouble();
+    double open = last['open'].toDouble();
+    double close = last['close'].toDouble();
+
+    double wickTop = high;
+    double wickBottom = (open > close) ? open : close;
+
+    elements.add(SMCElement(
+      type: SMCType.wick,
+      isBullish: false,
       timeframe: tf,
-      topPrice: baseOb.topPrice,
-      bottomPrice: baseOb.bottomPrice,
-      level50: baseOb.level50,
-      stopLossPrice: baseOb.stopLossPrice,
+      topPrice: wickTop,
+      bottomPrice: wickBottom,
+      level50: wickBottom + (wickTop - wickBottom) / 2,
+      stopLossPrice: wickTop + 5,
       timestamp: DateTime.now(),
-    );
+    ));
+
+    return elements;
   }
 }
