@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:crypto_signals/core.dart';
 import 'package:crypto_signals/main.dart';
 import 'package:crypto_signals/signal_notifier.dart';
@@ -95,6 +93,64 @@ void main() {
     expect(m.first.dir, 1);
     expect(m.first.t, greaterThanOrEqualTo(sc.cs[sc.bos].t));
     expect(m.first.t, lessThan(sc.cs[sc.sweep + 12].t));
+  });
+
+  test('live signal ignores the still-forming daily candle (same as history)', () {
+    final sc = sweepScenario();
+    final upToBos = sc.cs.sublist(0, sc.bos + 2);
+    final at = DateTime.fromMillisecondsSinceEpoch(sc.cs[sc.bos].t + 300000, isUtc: true);
+    final today = DateTime.utc(at.year, at.month, at.day).millisecondsSinceEpoch;
+    // 60 закрытых растущих дней до сегодняшнего + сегодняшний день, который пока резко падает
+    final daily = [
+      for (var k = 60; k >= 1; k--) Candle(today - k * 86400000, 80 + (60 - k) * 0.4, 81 + (60 - k) * 0.4, 79 + (60 - k) * 0.4, 80.3 + (60 - k) * 0.4, 1000),
+      Candle(today, 104, 104.5, 40, 40, 1000),
+    ];
+    final p = evalPoint(upToBos, daily, '5', 1.5, at: at);
+    expect(p.strict.checks[2].ok, isTrue);
+    expect(p.strict.dir, 1);
+  });
+
+  test('too few candles says how many there are', () {
+    final p = evalPoint(synthCandles(150), const [], '5', 1.5);
+    expect(p.strict.note, contains('150'));
+  });
+
+  test('pickSignal in filter mode says history is impossible when there are too few candles', () {
+    final p = SignalPoint(strongLong(), OneSignal.none(SignalMode.strict));
+    final s = pickSignal(p, SignalMode.filter, null, 90, histPossible: false);
+    expect(s.dir, 0);
+    expect(s.note, contains('Мало свечей'));
+    expect(s.note, isNot(contains('Проверяю')));
+  });
+
+  test('history skips ahead until the previous trade is closed', () async {
+    // сигнал на каждой точке, стоп и цель недостижимы: каждая сделка длится 48 свечей
+    SignalPoint always(List<Candle> all, List<Candle> d, String tf, double rr, {DateTime? at}) {
+      final c = all[all.length - 2].c;
+      return SignalPoint(SmartSignal(1, 1, 2, 90, const [], c, c - 1000, c + 1500, null, '', 3),
+          OneSignal(SignalMode.strict, 1, 1, c, c - 1000, c + 1500, null, const [], ''));
+    }
+
+    final cs = synthCandles(800);
+    final h = await runHistory(cs, const [], '5', 'TESTUSDT', 1.5, (_) {}, eval: always);
+    for (final m in SignalMode.values) {
+      final ts = h.marks[m]!.map((x) => x.t).toList();
+      expect(ts.length, greaterThan(2));
+      for (var k = 1; k < ts.length; k++) {
+        expect(ts[k] - ts[k - 1], greaterThanOrEqualTo(48 * 300000));
+      }
+    }
+  });
+
+  test('history note hides the percentage below 10 decided trades', () {
+    SmartStats st(int w, int l) => SmartStats()
+      ..wins = w
+      ..losses = l
+      ..n = w + l;
+    expect(histNote(null), '');
+    expect(histNote(st(1, 0)), isNot(contains('%')));
+    expect(histNote(st(1, 0)), contains('мало данных'));
+    expect(histNote(st(9, 1)), 'По истории: 90% из 10 сделок.');
   });
 
   test('pickSignal in filter mode without history gives no signal', () {

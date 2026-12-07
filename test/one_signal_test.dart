@@ -133,6 +133,17 @@ void main() {
       expect(s.checks.every((c) => c.ok), isTrue);
     });
 
+    test('filter check does not name the smart setup type', () {
+      final s = fromSmart(smart(), wins: 9, losses: 1, threshold: 90);
+      expect(s.checks[0].text, 'Сильный умный сигнал');
+    });
+
+    test('history impossible is said instead of checking', () {
+      final s = fromSmart(smart(), wins: null, losses: null, threshold: 90, histUnavailable: true);
+      expect(s.dir, 0);
+      expect(s.note, contains('Мало свечей'));
+    });
+
     test('8 of 10 at threshold 90 is filtered out', () {
       final s = fromSmart(smart(), wins: 8, losses: 2, threshold: 90);
       expect(s.dir, 0);
@@ -165,6 +176,13 @@ void main() {
       final r = simulateTrade(after([Candle(1, 100, 101.6, 98.9, 101, 1)]), 0, 1, 100, 99, 101.5, 1.5);
       expect(r.outcome, -1);
       expect(r.r, -1);
+    });
+
+    test('exit is the candle where the trade closed', () {
+      final win = simulateTrade(after([Candle(1, 100, 101.6, 99.5, 101, 1)]), 0, 1, 100, 99, 101.5, 1.5);
+      expect(win.exit, 1);
+      final cs = after(List.generate(60, (i) => Candle(i + 1, 100, 100.4, 99.6, 100.2, 1)));
+      expect(simulateTrade(cs, 0, 1, 100, 99, 101.5, 1.5).exit, 48);
     });
 
     test('neither within maxBars is a timeout valued at the last close', () {
