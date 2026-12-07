@@ -196,6 +196,27 @@ void main() {
     expect((await WatchSettings.load()).threshold, 90);
   });
 
+  test('history depth is 60 days of candles', () {
+    expect(histDepthFor('5'), 17280);
+    expect(histDepthFor('15'), 5760);
+    expect(histDepthFor('60'), 1440);
+    expect(histPagesFor('5'), 19);
+    expect(histPagesFor('15'), 7);
+    expect(histPagesFor('60'), 3);
+  });
+
+  test('history covers the last 60 days', () async {
+    final cs = synthCandles(20000);
+    int? firstAt;
+    SignalPoint rec(List<Candle> all, List<Candle> d, String tf, double rr, {DateTime? at}) {
+      firstAt ??= at!.millisecondsSinceEpoch;
+      return SignalPoint(SmartSignal.none, OneSignal.none(SignalMode.strict));
+    }
+
+    await runHistory(cs, const [], '5', 'TESTUSDT', 1.5, (_) {}, eval: rec);
+    expect(firstAt, cs[20000 - 17280].t + 300000);
+  });
+
   test('history on 3000 candles finishes in reasonable time', () async {
     final cs = synthCandles(3000, seed: 11);
     final sw = Stopwatch()..start();
