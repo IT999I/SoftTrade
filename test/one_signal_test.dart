@@ -15,35 +15,39 @@ Smc smcWith({required List<Hunt> hunts, int dBias = 1, double atr = 1}) => Smc()
   ..dBias = dBias
   ..hunts = hunts;
 
-final london = DateTime.utc(2026, 12, 8, 7, 0); // вторник 10:00 по UTC+3
-final asia = DateTime.utc(2026, 12, 8, 2, 0); // вторник 05:00 по UTC+3
-final saturday = DateTime.utc(2026, 12, 12, 7, 0); // суббота 10:00 по UTC+3
-
 Hunt lowHunt(int i, {double extreme = 99}) => Hunt(i, -1, 100, extreme, false, 'EQL');
 Hunt highHunt(int i, {double extreme = 103}) => Hunt(i, -1, 102, extreme, true, 'EQH');
 
 OneSignal strict({
   required Smc smc,
   Confirm conf = const Confirm(1, 2, 0, 1),
-  DateTime? at,
-  bool sessionsApply = true,
 }) =>
-    evalStrict(cs: flat(), smc: smc, conf: conf, atUtc: at ?? london, sessionsApply: sessionsApply, rr: 1.5);
+    evalStrict(cs: flat(), smc: smc, conf: conf, rr: 1.5);
 
 SmartSignal smart({int dir = 1, int grade = 2}) =>
     SmartSignal(dir, dir, grade, 80, const [], 101, 99, 104, 106, 'src', 3, setup: 'Ретест ордер-блока');
 
 void main() {
   group('evalStrict', () {
-    test('long: all four conditions met gives a signal with stop beyond the sweep', () {
+    test('long: all three conditions met gives a signal with stop beyond the sweep', () {
       final s = strict(smc: smcWith(hunts: [lowHunt(n - 5)]));
       expect(s.mode, SignalMode.strict);
       expect(s.dir, 1);
-      expect(s.checks.length, 4);
+      expect(s.checks.length, 3);
       expect(s.checks.every((c) => c.ok), isTrue);
       expect(s.entry, 101);
       expect(s.stop, closeTo(98.9, 1e-9));
       expect(s.tp, closeTo(101 + 2.1 * 1.5, 1e-9));
+    });
+
+    test('three conditions are enough', () {
+      final s = strict(smc: smcWith(hunts: [lowHunt(n - 5)]));
+      expect(s.checks.length, 3);
+      expect(s.dir, 1);
+    });
+
+    test('no signal note counts three conditions', () {
+      expect(strict(smc: smcWith(hunts: [])).note, contains('из 3'));
     });
 
     test('no stop hunt means no signal and the first check fails', () {
@@ -68,24 +72,6 @@ void main() {
       final s = strict(smc: smcWith(hunts: [lowHunt(n - 5)], dBias: -1));
       expect(s.dir, 0);
       expect(s.checks[2].ok, isFalse);
-    });
-
-    test('Asia session gives no signal', () {
-      final s = strict(smc: smcWith(hunts: [lowHunt(n - 5)]), at: asia);
-      expect(s.dir, 0);
-      expect(s.checks[3].ok, isFalse);
-    });
-
-    test('Saturday gives no signal even in London hours', () {
-      final s = strict(smc: smcWith(hunts: [lowHunt(n - 5)]), at: saturday);
-      expect(s.dir, 0);
-      expect(s.checks[3].ok, isFalse);
-    });
-
-    test('on timeframes above 1h the Killzone check is skipped', () {
-      final s = strict(smc: smcWith(hunts: [lowHunt(n - 5)]), at: asia, sessionsApply: false);
-      expect(s.checks[3].ok, isTrue);
-      expect(s.dir, 1);
     });
 
     test('stop farther than 3.5 ATR gives no signal and says why', () {

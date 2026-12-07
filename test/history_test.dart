@@ -72,17 +72,10 @@ void main() {
     final upToBos = sc.cs.sublist(0, sc.bos + 2); // + формирующаяся свеча
     final at = DateTime.fromMillisecondsSinceEpoch(sc.cs[sc.bos].t + 300000, isUtc: true);
     final p = evalPoint(upToBos, dailyUp(sc.cs.first.t), '5', 1.5, at: at);
-    expect(p.strict.checks.map((c) => c.ok).toList(), [true, true, true, true]);
+    expect(p.strict.checks.map((c) => c.ok).toList(), [true, true, true]);
     expect(p.strict.dir, 1);
     expect(p.strict.stop, lessThan(97.9));
     expect(p.strict.entry, 101.1);
-  });
-
-  test('strict setup is not shown on the same scenario at night', () {
-    final sc = sweepScenario();
-    final upToBos = sc.cs.sublist(0, sc.bos + 2);
-    final night = DateTime.utc(2025, 12, 2, 22, 0);
-    expect(evalPoint(upToBos, dailyUp(sc.cs.first.t), '5', 1.5, at: night).strict.dir, 0);
   });
 
   test('runHistory finds the strict signal in the scenario', () async {
@@ -93,6 +86,13 @@ void main() {
     expect(m.first.dir, 1);
     expect(m.first.t, greaterThanOrEqualTo(sc.cs[sc.bos].t));
     expect(m.first.t, lessThan(sc.cs[sc.sweep + 12].t));
+  });
+
+  test('strict setup is shown on the same scenario at night', () {
+    final sc = sweepScenario();
+    final upToBos = sc.cs.sublist(0, sc.bos + 2);
+    final night = DateTime.utc(2025, 12, 2, 22, 0);
+    expect(evalPoint(upToBos, dailyUp(sc.cs.first.t), '5', 1.5, at: night).strict.dir, 1);
   });
 
   test('live signal ignores the still-forming daily candle (same as history)', () {
